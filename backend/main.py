@@ -16,7 +16,7 @@ from .ai_copilot import ask_groq
 from .analytics import clustering, summarize
 from .exporter import csv_report, excel_report
 from .ingestion import fetch_ncbi, parse_fasta_detailed
-from .reference_manager import ensure_reference, reference_loaded
+from .reference_manager import REFERENCE_ID, ReferenceArtifact, load_reference_or_none
 from .security import SlidingWindowLimiter, cleanup_sessions, create_session, require_session, sanitized_filename, validate_fasta_bytes
 from .variant_caller import call_variants
 
@@ -24,7 +24,9 @@ load_dotenv()
 DATA_DIR = Path(os.getenv("REFERENCE_DIR", str(Path(__file__).parent / "data")))
 SESSIONS: dict[str, dict] = {}
 REFERENCE = None
+REFERENCE_ERROR: str | None = None
 LIMITER = SlidingWindowLimiter()
+OFFLINE_TEST_MODE = os.getenv("MITOCHRON_OFFLINE_TEST_MODE", "0").lower() in {"1", "true", "yes"}
 
 
 def _origins() -> list[str]:
@@ -34,8 +36,8 @@ def _origins() -> list[str]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global REFERENCE
-    REFERENCE = ensure_reference(DATA_DIR)
+    global REFERENCE, REFERENCE_ERROR
+    REFERENCE, REFERENCE_ERROR = load_reference_or_none(DATA_DIR, offline_test_mode=OFFLINE_TEST_MODE)
     yield
 
 
@@ -92,6 +94,14 @@ def _call_variants_job(specimen: dict, reference: str) -> list[dict]:
     return call_variants(specimen, reference)
 
 
+def _analysis_reference() -> ReferenceArtifact:
+    if REFERENCE is None:
+        raise HTTPException(503, "Authoritative reference unavailable; analysis is temporarily disabled")
+    if not REFERENCE.authoritative and not OFFLINE_TEST_MODE:
+        raise HTTPException(503, "Authoritative reference unavailable; analysis is temporarily disabled")
+    return REFERENCE
+
+
 def _parallel_variants(specimens: list[dict], reference: str) -> tuple[list[dict], list[dict]]:
     variants_by_specimen: dict[str, list[dict]] = {specimen["specimen_id"]: [] for specimen in specimens}
     errors: list[dict] = []
@@ -113,9 +123,8 @@ def _parallel_variants(specimens: list[dict], reference: str) -> tuple[list[dict
 
 
 def _run(specimens: list[dict], error_logs: list[dict] | None = None) -> dict:
-    if REFERENCE is None:
-        raise HTTPException(503, "Reference genome is not loaded")
-    variants, variant_errors = _parallel_variants(specimens, str(REFERENCE.seq))
+    reference = _analysis_reference()
+    variants, variant_errors = _parallel_variants(specimens, str(reference.seq))
     all_errors = [*(error_logs or []), *variant_errors]
     variant_groups = {specimen["specimen_id"]: [] for specimen in specimens}
     for variant in variants:
@@ -125,6 +134,7 @@ def _run(specimens: list[dict], error_logs: list[dict] | None = None) -> dict:
         "variants": variants,
         "specimen_variants": [{"specimen_id": specimen["specimen_id"], "variants": variant_groups.get(specimen["specimen_id"], [])} for specimen in specimens],
         "error_logs": all_errors,
+        "reference_provenance": reference.provenance(),
     }
     result["summary"] = summarize(specimens, variants)
     result["aggregate_metrics"] = result["summary"]
@@ -147,7 +157,17 @@ def _ai_context(session: dict | None) -> dict:
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "reference": "NC_012920", "reference_loaded": REFERENCE is not None and reference_loaded(DATA_DIR), "reference_length": len(REFERENCE.seq) if REFERENCE else 0}
+    provenance = REFERENCE.provenance() if REFERENCE else None
+    return {
+        "status": "ok",
+        "reference": REFERENCE_ID,
+        "reference_loaded": REFERENCE is not None,
+        "reference_available": REFERENCE is not None,
+        "analysis_available": REFERENCE is not None and (REFERENCE.authoritative or OFFLINE_TEST_MODE),
+        "reference_error": REFERENCE_ERROR,
+        "reference_provenance": provenance,
+        "reference_length": len(REFERENCE.seq) if REFERENCE else 0,
+    }
 
 
 @app.post("/api/analyze/ncbi")

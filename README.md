@@ -18,7 +18,9 @@ The implemented workflow is intentionally conservative about interpretation: amb
 
 ### Data acquisition and provenance
 
-The backend can query NCBI `nuccore` through Biopython Entrez when `NCBI_EMAIL` is configured. It fetches FASTA records and retains accession/title metadata. The reference manager downloads and caches `NC_012920.1` from NCBI RefSeq at runtime. The cache is ignored by Git because it is generated data, not source code. Uploaded FASTA/FA/SEQ/TXT files are parsed locally; upload size, filename, record count, encoding, and IUPAC nucleotide characters are validated.
+The backend can query NCBI `nuccore` through Biopython Entrez when `NCBI_EMAIL` is configured. It fetches FASTA records and retains accession/title metadata. The reference manager downloads and validates `NC_012920.1` from NCBI RefSeq at runtime, checking accession, length, alphabet, metadata, and the independently verified sequence SHA-256 `f156ff3f65bbcc80c7ebb9936dceb96b1477b4f8f535c4e1dbe7baea225cbc66`. The cache is ignored by Git because it is generated data, not source code. Uploaded FASTA/FA/SEQ/TXT files are parsed locally; upload size, filename, record count, encoding, and IUPAC nucleotide characters are validated.
+
+Reference checksums use only the canonical sequence: FASTA whitespace is removed and bases are uppercased before ASCII SHA-256 hashing; headers and line wrapping are excluded. Authoritative files use `NC_012920.1.fasta` and `NC_012920.1.json`. Synthetic fixtures use separate `NC_012920.synthetic.*` files and are created only when `MITOCHRON_OFFLINE_TEST_MODE=1` is explicitly set. Production never silently falls back to synthetic data: if no valid authoritative reference is available, startup remains degraded, health reports the validation error, and analysis returns HTTP 503. Health, analysis responses, and Excel/CSV exports include reference provenance.
 
 Users are responsible for confirming that uploaded data may be processed and that specimen identifiers do not contain personally identifying or confidential information. Do not publish private human genetic data.
 
@@ -86,7 +88,7 @@ cp .env.example .env
 cp frontend/.env.example frontend/.env
 ```
 
-Set `NCBI_EMAIL` before using live NCBI retrieval. `GROQ_API_KEY` is optional; without it, the copilot returns a local explanatory fallback. Never expose private keys through `frontend/.env`; Vite variables are browser-visible.
+Set `NCBI_EMAIL` before using live NCBI retrieval. `GROQ_API_KEY` is optional; without it, the copilot returns a local explanatory fallback. Set `MITOCHRON_OFFLINE_TEST_MODE=1` only for deterministic local tests; do not use it to represent production reference provenance. Never expose private keys through `frontend/.env`; Vite variables are browser-visible.
 
 ## Running the application
 
@@ -107,7 +109,7 @@ The development dashboard defaults to `http://localhost:5173` and calls the Rend
 
 ## Example workflow
 
-1. Start the backend and dashboard.
+1. Start the backend and dashboard. Confirm `/api/health` reports an available, validated authoritative reference before interpreting results.
 2. Upload a synthetic or authorized FASTA cohort, or configure `NCBI_EMAIL` and query NCBI.
 3. Review reference-aligned calls, QV/anomaly flags, cohort frequencies, and cluster assignments.
 4. Use authenticated Excel/CSV exports or the styled PDF dossier for a session summary.
@@ -128,7 +130,7 @@ Run the frontend production build:
 npm --prefix frontend run build
 ```
 
-The test suite covers health, upload parsing, variant/frequency calculations, anomaly flags, clustering, token-protected exports/chat, invalid filenames, and oversized payload rejection. It uses deterministic fixtures when NCBI is unavailable; those fixtures are test conveniences, not scientific validation datasets.
+The test suite covers health, upload parsing, variant/frequency calculations, anomaly flags, clustering, token-protected exports/chat, invalid filenames, oversized payload rejection, reference validation, checksum/caching behavior, explicit synthetic mode, degraded startup, analysis gating, and export provenance. It uses deterministic fixtures only when explicit offline-test mode is enabled; those fixtures are test conveniences, not scientific validation datasets.
 
 ## Security and privacy
 

@@ -1,15 +1,18 @@
 from __future__ import annotations
-import io, sys
+import io, os, sys, tempfile
 from unittest.mock import patch
 from pathlib import Path
 from fastapi.testclient import TestClient
+os.environ.setdefault("MITOCHRON_OFFLINE_TEST_MODE", "1")
+os.environ.setdefault("NCBI_EMAIL", "test@example.com")
+os.environ.setdefault("REFERENCE_DIR", tempfile.mkdtemp(prefix="mitochron-regression-reference-"))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from backend.main import app
-from backend.reference_manager import ensure_reference
+from backend.reference_manager import ReferenceValidationError, _offline_reference
 
 
 def make_sequence(changes: dict[int, str]) -> str:
-    ref = list(str(ensure_reference(Path(__file__).parent / "data").seq))
+    ref = list(str(_offline_reference().seq))
     for pos, base in changes.items(): ref[pos - 1] = base
     return "".join(ref)
 
@@ -17,15 +20,20 @@ def make_sequence(changes: dict[int, str]) -> str:
 def main():
     records = [("sample_1_NW", {310: "C", 16223: "T"}), ("sample_2_NE", {310: "C", 16519: "C"}), ("sample_3_SE", {310: "C", 415: "W"}), ("sample_4_SW", {16223: "T", 16519: "C"}), ("sample_5_NW", {310: "C", 16223: "T", 16519: "C"})]
     fasta = "\n".join(f">{name}\n{make_sequence(changes)}" for name, changes in records).encode()
-    with TestClient(app) as client:
+    with patch("backend.reference_manager._fetch_authoritative", side_effect=ReferenceValidationError("mocked NCBI unavailable")), TestClient(app) as client:
         root = client.get("/")
         assert root.status_code == 200 and root.json() == {"status": "online", "service": "MITOCHRON Bio-Forensic API"}
         cors = client.options("/api/health", headers={"Origin": "https://mitochronai.vercel.app", "Access-Control-Request-Method": "GET"})
         assert cors.status_code == 200 and cors.headers.get("access-control-allow-origin") == "https://mitochronai.vercel.app"
-        assert client.get("/api/health").status_code == 200
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["reference_provenance"]["authoritative"] is False
+        assert health.json()["analysis_available"] is True
         response = client.post("/api/analyze/upload", files={"files": ("samples.fasta", io.BytesIO(fasta), "text/plain")}, data={"region_label": "Unknown"})
         assert response.status_code == 200, response.text
         result = response.json(); assert result["summary"]["total_specimens"] == 5
+        assert result["reference_provenance"]["authoritative"] is False
+        assert result["reference_provenance"]["validation_status"] == "valid"
         assert result["aggregate_metrics"] == result["summary"]
         assert len(result["specimen_variants"]) == 5 and result["error_logs"] == []
         freq = {x["base_change"]: x["frequency_pct"] for x in result["summary"]["frequencies"]}
@@ -35,7 +43,8 @@ def main():
         assert client.get(f"/api/export/{sid}/excel").status_code == 403
         assert client.get(f"/api/export/{sid}/excel", headers={"X-Session-Token": "wrong-token"}).status_code == 403
         assert client.get(f"/api/export/{sid}/excel", headers={"X-Session-Token": token}).status_code == 200
-        assert client.get(f"/api/export/{sid}/csv", headers={"X-Session-Token": token}).status_code == 200
+        csv = client.get(f"/api/export/{sid}/csv", headers={"X-Session-Token": token})
+        assert csv.status_code == 200 and "reference_provenance" in csv.text
         assert client.post("/api/chat", json={"session_id": sid, "message": "Explain anomalies"}).status_code == 403
         assert client.post("/api/chat", headers={"X-Session-Token": token}, json={"session_id": sid, "message": "Explain anomalies"}).status_code == 200
         assert client.post("/api/chat", json={"message": "What is a mitochondrial haplogroup?"}).status_code == 200
