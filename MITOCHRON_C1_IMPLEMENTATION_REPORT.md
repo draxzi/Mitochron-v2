@@ -104,4 +104,4 @@ The C1 change adds reference validation and provenance across the backend, tests
 
 ## Commit
 
-Final C1 commit hash: `6aab1d1e47d272770597ee3eedeffca0326bd504`. No push, merge into `main`, or deployment is performed by this work.
+Final C1 commit hash: the immutable commit containing this report, available with `git rev-parse HEAD` on `phase-c1-reference-provenance`. No push, merge into `main`, or deployment is performed by this work.
