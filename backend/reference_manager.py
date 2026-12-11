@@ -218,6 +218,8 @@ def ensure_reference(
     data_path.mkdir(parents=True, exist_ok=True)
     if offline_test_mode is None:
         offline_test_mode = os.getenv("MITOCHRON_OFFLINE_TEST_MODE", "0").lower() in {"1", "true", "yes"}
+    if os.getenv("ENV", "development").lower() == "production":
+        offline_test_mode = False
 
     authoritative = _read_cached(data_path, authoritative=True)
     if authoritative is not None:

@@ -26,7 +26,8 @@ SESSIONS: dict[str, dict] = {}
 REFERENCE = None
 REFERENCE_ERROR: str | None = None
 LIMITER = SlidingWindowLimiter()
-OFFLINE_TEST_MODE = os.getenv("MITOCHRON_OFFLINE_TEST_MODE", "0").lower() in {"1", "true", "yes"}
+production = os.getenv("ENV", "development").lower() == "production"
+OFFLINE_TEST_MODE = (not production) and os.getenv("MITOCHRON_OFFLINE_TEST_MODE", "0").lower() in {"1", "true", "yes"}
 
 
 def _origins() -> list[str]:
@@ -41,7 +42,6 @@ async def lifespan(app: FastAPI):
     yield
 
 
-production = os.getenv("ENV", "development").lower() == "production"
 app = FastAPI(title="Forensic mtDNA & SNP Analysis API", version="1.1.0", lifespan=lifespan, docs_url=None if production else "/docs", redoc_url=None if production else "/redoc")
 app.add_middleware(CORSMiddleware, allow_origins=_origins(), allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Content-Type", "X-Session-Token"], allow_credentials=False)
 
@@ -97,7 +97,7 @@ def _call_variants_job(specimen: dict, reference: str) -> list[dict]:
 def _analysis_reference() -> ReferenceArtifact:
     if REFERENCE is None:
         raise HTTPException(503, "Authoritative reference unavailable; analysis is temporarily disabled")
-    if not REFERENCE.authoritative and not OFFLINE_TEST_MODE:
+    if not REFERENCE.authoritative and (production or not OFFLINE_TEST_MODE):
         raise HTTPException(503, "Authoritative reference unavailable; analysis is temporarily disabled")
     return REFERENCE
 

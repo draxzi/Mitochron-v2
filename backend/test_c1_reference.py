@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from Bio.Seq import Seq
 from Bio.SeqRecord import SeqRecord
+from Bio import SeqIO
 from fastapi import HTTPException
 from openpyxl import load_workbook
 
@@ -52,6 +53,33 @@ class C1ReferenceTests(unittest.TestCase):
             with self.subTest(label=_label):
                 with self.assertRaises(rm.ReferenceValidationError):
                     rm._validate_record(record, authoritative=True)
+
+    def test_independent_pinned_authoritative_fixture_digest(self):
+        fixture = Path(__file__).parent / "test_data" / "NC_012920.1.fasta"
+        record = SeqIO.read(str(fixture), "fasta")
+        self.assertEqual(record.id, "NC_012920.1")
+        self.assertEqual(len(record.seq), 16569)
+        self.assertEqual(
+            rm.sequence_sha256(record.seq),
+            "f156ff3f65bbcc80c7ebb9936dceb96b1477b4f8f535c4e1dbe7baea225cbc66",
+        )
+
+    def test_production_never_falls_back_to_synthetic(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(rm.os.environ, {"ENV": "production", "MITOCHRON_OFFLINE_TEST_MODE": "1", "NCBI_EMAIL": "test@example.com"}), patch.object(rm, "_fetch_authoritative", side_effect=rm.ReferenceValidationError("NCBI unavailable")):
+            artifact, error = rm.load_reference_or_none(tmp, offline_test_mode=True)
+            self.assertIsNone(artifact)
+            self.assertIn("NCBI unavailable", error)
+
+        original_reference, original_mode, original_production = main.REFERENCE, main.OFFLINE_TEST_MODE, main.production
+        try:
+            main.REFERENCE = rm._validate_record(rm._offline_reference(), authoritative=False)
+            main.OFFLINE_TEST_MODE = True
+            main.production = True
+            with self.assertRaises(HTTPException) as ctx:
+                main._analysis_reference()
+            self.assertEqual(ctx.exception.status_code, 503)
+        finally:
+            main.REFERENCE, main.OFFLINE_TEST_MODE, main.production = original_reference, original_mode, original_production
 
     def test_checksum_mismatch_and_corrupted_cache_degrade_without_fallback_in_production(self):
         with tempfile.TemporaryDirectory() as tmp:
