@@ -19,6 +19,10 @@ htmlcov/
 
 # Runtime-generated scientific reference cache
 backend/data/NC_012920.fasta
+backend/data/NC_012920.1.fasta
+backend/data/NC_012920.1.json
+backend/data/NC_012920.synthetic.fasta
+backend/data/NC_012920.synthetic.json
 
 # JavaScript / Vite
 node_modules/
