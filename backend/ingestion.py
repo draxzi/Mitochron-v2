@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import hashlib
 import os
 import re
 from collections import Counter
@@ -73,13 +74,24 @@ def _ncbi_identity_base(record) -> str:
     return str(accessions[0] if accessions else record.id or record.description.split()[0])
 
 
+def _ncbi_content_fingerprint(record) -> str:
+    """Hash stable record content; identical records remain explicitly scoped duplicates."""
+    payload = "\x1f".join((str(record.id), str(record.description), str(record.seq).upper())).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
 def _ncbi_specimens(records, region_label: str | None = None) -> list[dict]:
+    records = list(records)
+    identity_keys = [(_ncbi_identity_base(record), _ncbi_content_fingerprint(record)) for record in records]
+    duplicate_counts = Counter(identity_keys)
     occurrences = Counter()
     specimens = []
-    for record in records:
-        base = _ncbi_identity_base(record)
-        occurrences[base] += 1
-        specimens.append(_specimen(record, region_label, f"ncbi::{base}::occurrence-{occurrences[base]}"))
+    for record, (base, fingerprint) in zip(records, identity_keys):
+        identity_key = (base, fingerprint)
+        occurrences[identity_key] += 1
+        suffix = f"::occurrence-{occurrences[identity_key]}" if duplicate_counts[identity_key] > 1 else ""
+        record_id = f"ncbi::{base}::content-{fingerprint}{suffix}"
+        specimens.append(_specimen(record, region_label, record_id))
     return specimens
 
 

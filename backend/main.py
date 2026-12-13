@@ -139,8 +139,12 @@ def _run(specimens: list[dict], error_logs: list[dict] | None = None) -> dict:
     variant_groups = {specimen["record_id"]: [] for specimen in specimens}
     for variant in variants:
         variant_groups.setdefault(variant["record_id"], []).append(variant)
+    public_specimens = [
+        {key: value for key, value in specimen.items() if key not in {"sequence", "_coverage"}}
+        for specimen in specimens
+    ]
     result = {
-        "specimens": [{key: value for key, value in specimen.items() if key != "sequence"} for specimen in specimens],
+        "specimens": public_specimens,
         "variants": variants,
         "specimen_variants": [{"record_id": specimen["record_id"], "specimen_id": specimen["specimen_id"], "source_identifier": specimen.get("source_identifier", specimen["specimen_id"]), "variants": variant_groups.get(specimen["record_id"], [])} for specimen in specimens],
         "error_logs": all_errors,

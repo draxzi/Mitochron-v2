@@ -76,9 +76,14 @@ class C2ScientificClassificationTests(unittest.TestCase):
                 _record(specimens[0], "310A>T", 310, 1, "Sub", 40, "Observed"),
                 _record(specimens[1], "310A>R", 310, 1, "Sub", 3, "Uncertain"),
             ]
-            with patch.object(main, "_parallel_variants", return_value=(calls, [])):
+            with patch.object(main, "_parallel_variants", return_value=(calls, [])), patch.object(main, "summarize", wraps=main.summarize) as summarize_mock:
                 result = main._run(specimens)
             self.assertEqual([item["record_id"] for item in result["specimens"]], ["upload::record-1", "upload::record-2"])
+            self.assertNotIn("_coverage", result["specimens"][0])
+            self.assertNotIn("sequence", result["specimens"][0])
+            analytics_specimens = summarize_mock.call_args.args[0]
+            self.assertTrue(analytics_specimens[0]["_coverage"])
+            self.assertIn(310, analytics_specimens[0]["_coverage"])
             self.assertEqual({item["record_id"] for item in result["variants"]}, {"upload::record-1", "upload::record-2"})
             self.assertEqual(result["summary"]["classification_counts"]["Uncertain"], 1)
             self.assertEqual(len(result["clustering"]["cluster_assignments"]), 2)
@@ -130,7 +135,31 @@ class C2ScientificClassificationTests(unittest.TestCase):
         first = {item["source_identifier"]: item["record_id"] for item in _ncbi_specimens(records)}
         second = {item["source_identifier"]: item["record_id"] for item in _ncbi_specimens(list(reversed(records)))}
         self.assertEqual(first, second)
-        self.assertEqual(first["NC_1.1 record"], "ncbi::NC_1.1::occurrence-1")
+        self.assertTrue(first["NC_1.1 record"].startswith("ncbi::NC_1.1::content-"))
+
+    def test_duplicate_accessions_use_content_identity_and_identical_duplicates_stay_distinct(self):
+        records = [
+            SeqRecord(Seq("ACGT"), id="gi|1|ref|NC_1.1|", description="shared A"),
+            SeqRecord(Seq("TGCA"), id="gi|2|ref|NC_1.1|", description="shared B"),
+        ]
+        for record in records:
+            record.annotations["accessions"] = ["NC_1.1"]
+        first = {item["source_identifier"]: item["record_id"] for item in _ncbi_specimens(records)}
+        second = {item["source_identifier"]: item["record_id"] for item in _ncbi_specimens(list(reversed(records)))}
+        self.assertEqual(first, second)
+        self.assertEqual(len(set(first.values())), 2)
+
+        identical = [
+            SeqRecord(Seq("ACGT"), id="same", description="same record"),
+            SeqRecord(Seq("ACGT"), id="same", description="same record"),
+        ]
+        for record in identical:
+            record.annotations["accessions"] = ["NC_1.1"]
+        ids = [item["record_id"] for item in _ncbi_specimens(identical)]
+        reversed_ids = [item["record_id"] for item in _ncbi_specimens(list(reversed(identical)))]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(set(ids), set(reversed_ids))
+        self.assertTrue(all("::occurrence-" in record_id for record_id in ids))
 
 
 if __name__ == "__main__":
