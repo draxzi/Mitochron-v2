@@ -103,7 +103,7 @@ def _analysis_reference() -> ReferenceArtifact:
 
 
 def _parallel_variants(specimens: list[dict], reference: str) -> tuple[list[dict], list[dict]]:
-    variants_by_specimen: dict[str, list[dict]] = {specimen["specimen_id"]: [] for specimen in specimens}
+    variants_by_record: dict[str, list[dict]] = {specimen["record_id"]: [] for specimen in specimens}
     errors: list[dict] = []
     if not specimens:
         return [], errors
@@ -113,30 +113,38 @@ def _parallel_variants(specimens: list[dict], reference: str) -> tuple[list[dict
         futures = {pool.submit(_call_variants_job, specimen, reference): specimen for specimen in specimens}
         for future in as_completed(futures):
             specimen = futures[future]
-            specimen_id = specimen["specimen_id"]
+            record_id = specimen["record_id"]
             try:
-                variants_by_specimen[specimen_id] = future.result()
+                variants_by_record[record_id] = future.result()
             except Exception as exc:
-                errors.append({"source": "variant_caller", "record_index": None, "specimen_id": specimen_id, "error": f"Variant analysis failed: {exc}"})
-    flattened = [variant for specimen in specimens for variant in variants_by_specimen[specimen["specimen_id"]]]
+                errors.append({"source": "variant_caller", "record_index": None, "record_id": record_id, "specimen_id": specimen["specimen_id"], "classification": "Rejected", "error": f"Variant analysis failed: {exc}"})
+    flattened = [variant for specimen in specimens for variant in variants_by_record[specimen["record_id"]]]
     return flattened, errors
 
 
 def _run(specimens: list[dict], error_logs: list[dict] | None = None) -> dict:
+    specimens = [
+        {
+            **specimen,
+            "record_id": specimen.get("record_id", f"analysis::record-{index}"),
+            "source_identifier": specimen.get("source_identifier", specimen.get("specimen_id", f"record-{index}")),
+        }
+        for index, specimen in enumerate(specimens, start=1)
+    ]
     reference = _analysis_reference()
     variants, variant_errors = _parallel_variants(specimens, str(reference.seq))
     all_errors = [*(error_logs or []), *variant_errors]
-    variant_groups = {specimen["specimen_id"]: [] for specimen in specimens}
+    variant_groups = {specimen["record_id"]: [] for specimen in specimens}
     for variant in variants:
-        variant_groups.setdefault(variant["specimen_id"], []).append(variant)
+        variant_groups.setdefault(variant["record_id"], []).append(variant)
     result = {
         "specimens": [{key: value for key, value in specimen.items() if key != "sequence"} for specimen in specimens],
         "variants": variants,
-        "specimen_variants": [{"specimen_id": specimen["specimen_id"], "variants": variant_groups.get(specimen["specimen_id"], [])} for specimen in specimens],
+        "specimen_variants": [{"record_id": specimen["record_id"], "specimen_id": specimen["specimen_id"], "source_identifier": specimen.get("source_identifier", specimen["specimen_id"]), "variants": variant_groups.get(specimen["record_id"], [])} for specimen in specimens],
         "error_logs": all_errors,
         "reference_provenance": reference.provenance(),
     }
-    result["summary"] = summarize(specimens, variants)
+    result["summary"] = summarize(specimens, variants, sum(error.get("classification") == "Rejected" for error in all_errors))
     result["aggregate_metrics"] = result["summary"]
     result["clustering"] = clustering(specimens, variants)
     create_session(result, SESSIONS)

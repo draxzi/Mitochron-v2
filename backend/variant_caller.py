@@ -57,26 +57,27 @@ def call_variants(specimen: dict, reference: str) -> list[dict]:
             for k in range(i, j):
                 rb, qb, p = columns[k]
                 qv = _qv(qb, False)
-                calls.append(_record(specimen, f"{p}{rb}>{qb}", p, 1, "Sub", qv))
+                classification = "Uncertain" if qb.upper() in AMBIGUOUS else "Observed"
+                calls.append(_record(specimen, f"{p}{rb}>{qb}", p, 1, "Sub", qv, classification))
             i = j; continue
         if ref_base == "-":
             inserted = []
             j = i
             while j < len(columns) and columns[j][0] == "-": inserted.append(columns[j][1]); j += 1
             anchor = max(1, pos - 1)
-            calls.append(_record(specimen, f"{anchor}_{pos}ins{''.join(inserted)}", anchor, len(inserted), "Ins", _qv(inserted[0], False)))
+            calls.append(_record(specimen, f"{anchor}_{pos}ins{''.join(inserted)}", anchor, len(inserted), "Ins", _qv(inserted[0], False), "Unresolved"))
             i = j; continue
         deleted = []
         j = i
         while j < len(columns) and columns[j][1] == "-": deleted.append(columns[j][0]); j += 1
-        calls.append(_record(specimen, f"{pos}del{''.join(deleted)}", pos, len(deleted), "Del", 35))
+        calls.append(_record(specimen, f"{pos}del{''.join(deleted)}", pos, len(deleted), "Del", 35, "Missing"))
         i = j
     return calls
 
 
-def _record(specimen, change: str, position: int, length: int, kind: str, qv: int) -> dict:
+def _record(specimen, change: str, position: int, length: int, kind: str, qv: int, classification: str) -> dict:
     return {
-        "specimen_id": specimen["specimen_id"], "region": specimen["region"], "base_change": change,
+        "record_id": specimen.get("record_id", specimen["specimen_id"]), "specimen_id": specimen["specimen_id"], "source_identifier": specimen.get("source_identifier", specimen["specimen_id"]), "region": specimen["region"], "base_change": change, "classification": classification,
         "roi": "NC_012920", "position": int(position), "length": int(length), "type": kind,
         "qv_score": max(1, min(50, int(qv))), "effect": _effect(position, length, kind),
         "is_anomaly": qv < 15,

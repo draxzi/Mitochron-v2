@@ -17,11 +17,20 @@ def infer_region(text: str, default: str = "Unknown") -> str:
     return {"NORTHWEST": "NW", "NORTHEAST": "NE", "SOUTHWEST": "SW", "SOUTHEAST": "SE"}.get(value, value)
 
 
-def _specimen(record, region_label: str | None = None) -> dict:
+def _specimen(record, region_label: str | None = None, record_id: str | None = None) -> dict:
     sequence = str(record.seq).upper().replace(" ", "").replace("-", "")
     if not sequence or not set(sequence) <= (VALID_IUPAC - {"-"}):
         raise ValueError(f"Invalid IUPAC nucleotide sequence for {record.id}")
-    return {"specimen_id": str(record.id), "region": region_label or infer_region(f"{record.id} {record.description}"), "title": str(record.description), "sequence": sequence}
+    specimen_id = str(record.id)
+    source_identifier = str(record.description)
+    return {
+        "record_id": record_id or specimen_id,
+        "specimen_id": specimen_id,
+        "source_identifier": source_identifier,
+        "region": region_label or infer_region(f"{record.id} {record.description}"),
+        "title": str(record.description),
+        "sequence": sequence,
+    }
 
 
 def parse_fasta_detailed(content: bytes, region_label: str | None = None, source_name: str = "upload") -> tuple[list[dict], list[dict]]:
@@ -29,7 +38,7 @@ def parse_fasta_detailed(content: bytes, region_label: str | None = None, source
     try:
         handle = io.StringIO(content.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
-        return [], [{"source": source_name, "record_index": None, "specimen_id": None, "error": f"FASTA is not valid UTF-8: {exc}"}]
+        return [], [{"source": source_name, "record_index": None, "specimen_id": None, "record_id": None, "classification": "Rejected", "error": f"FASTA is not valid UTF-8: {exc}"}]
 
     specimens: list[dict] = []
     errors: list[dict] = []
@@ -37,16 +46,16 @@ def parse_fasta_detailed(content: bytes, region_label: str | None = None, source
         iterator = SeqIO.parse(handle, "fasta")
         for record_index, record in enumerate(iterator, start=1):
             try:
-                specimens.append(_specimen(record, region_label))
+                specimens.append(_specimen(record, region_label, f"{source_name}::record-{record_index}"))
             except Exception as exc:
-                errors.append({"source": source_name, "record_index": record_index, "specimen_id": str(getattr(record, "id", "unknown")), "error": str(exc)})
+                errors.append({"source": source_name, "record_index": record_index, "specimen_id": str(getattr(record, "id", "unknown")), "record_id": f"{source_name}::record-{record_index}", "classification": "Rejected", "error": str(exc)})
     except Exception as exc:
-        errors.append({"source": source_name, "record_index": None, "specimen_id": None, "error": f"FASTA parser error: {exc}"})
+        errors.append({"source": source_name, "record_index": None, "specimen_id": None, "record_id": None, "classification": "Rejected", "error": f"FASTA parser error: {exc}"})
 
     if not specimens and not errors:
-        errors.append({"source": source_name, "record_index": None, "specimen_id": None, "error": "No FASTA records were found"})
+        errors.append({"source": source_name, "record_index": None, "specimen_id": None, "record_id": None, "classification": "Rejected", "error": "No FASTA records were found"})
     if len(specimens) > MAX_FASTA_RECORDS:
-        errors.append({"source": source_name, "record_index": None, "specimen_id": None, "error": f"A maximum of {MAX_FASTA_RECORDS} FASTA records is allowed per upload"})
+        errors.append({"source": source_name, "record_index": None, "specimen_id": None, "record_id": None, "classification": "Rejected", "error": f"A maximum of {MAX_FASTA_RECORDS} FASTA records is allowed per upload"})
         specimens = specimens[:MAX_FASTA_RECORDS]
     return specimens, errors
 
@@ -76,4 +85,4 @@ def fetch_ncbi(query: str, max_samples: int = 20, region_label: str | None = Non
         records = list(SeqIO.parse(handle, "fasta"))
     if len(records) > MAX_FASTA_RECORDS:
         records = records[:MAX_FASTA_RECORDS]
-    return [_specimen(record, region_label) for record in records]
+    return [_specimen(record, region_label, f"ncbi::record-{index}") for index, record in enumerate(records, start=1)]

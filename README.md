@@ -26,13 +26,15 @@ Users are responsible for confirming that uploaded data may be processed and tha
 
 ### Sequence processing and variant calling
 
-Each specimen is aligned globally to the loaded reference with Biopython `Bio.Align.PairwiseAligner`. The current caller reports substitutions, insertions, and deletions against one-based rCRS coordinates. Each call contains specimen ID, region tag, reference ROI, position, length, type, base change, quality score, effect classification, and anomaly status. D-loop positions are labelled as non-coding/D-Loop; coding-region indels can be labelled frameshift when their length is not divisible by three.
+Each specimen is aligned globally to the loaded reference with Biopython `Bio.Align.PairwiseAligner`. Every accepted FASTA record receives a stable `record_id`; the original header remains `source_identifier` and display `specimen_id`. Duplicate headers therefore remain independent records. The current caller reports substitutions, insertions, and deletions against one-based rCRS coordinates. Each call contains record identity, specimen display metadata, reference ROI, position, length, type, base change, quality score, scientific classification, effect classification, and anomaly status. D-loop positions are labelled as non-coding/D-Loop; coding-region indels can be labelled frameshift when their length is not divisible by three.
+
+Calls are classified as `Observed` for an unambiguous A/C/G/T allele, `Uncertain` for an ambiguous IUPAC observation, `Missing` for an alignment gap representing unavailable coverage, `Unresolved` when an indel coordinate or allele cannot be uniquely established, and `Rejected` for invalid input records. Missing data is not converted to a reference allele.
 
 Quality values are simulated or alignment-derived approximations for this Phase 1 implementation. They are not instrument quality scores and should not substitute for laboratory QC, read-level evidence, or validated thresholds.
 
 ### Cohort frequencies and clustering
 
-The analytics module counts exact mutation strings across the active specimen cohort and reports count, total, percentage, and common/rare classification. Pairwise distances are calculated from symmetric differences between specimen mutation sets. Current cluster output uses a deterministic connected-component approximation based on mutation-set distance and returns assignments plus a simple tree string suitable for dashboard visualization. It is not a validated phylogenetic inference pipeline.
+The analytics module reports exact mutation observations with separate confirmed counts, uncertainty counts, eligible-cohort counts, and callable-sample counts. Confirmed frequencies use only `Observed` calls and the denominator is the number of callable samples at that coordinate. Uncertain, missing, and unresolved observations remain visible but do not become confirmed alleles. Rejected records are excluded from eligible analytical denominators. Pairwise distances use stable record IDs and confirmed observations. Current cluster output uses a deterministic connected-component approximation based on mutation-set distance and returns assignments plus a simple tree string suitable for dashboard visualization. It is not a validated phylogenetic inference pipeline.
 
 ### NCBI and BLAST status
 
