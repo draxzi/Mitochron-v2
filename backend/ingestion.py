@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import os
 import re
+from collections import Counter
 from Bio import Entrez, SeqIO
 from .security import MAX_FASTA_RECORDS, VALID_IUPAC
 
@@ -67,6 +68,21 @@ def parse_fasta(content: bytes, region_label: str | None = None) -> list[dict]:
     return specimens
 
 
+def _ncbi_identity_base(record) -> str:
+    accessions = record.annotations.get("accessions", []) if getattr(record, "annotations", None) else []
+    return str(accessions[0] if accessions else record.id or record.description.split()[0])
+
+
+def _ncbi_specimens(records, region_label: str | None = None) -> list[dict]:
+    occurrences = Counter()
+    specimens = []
+    for record in records:
+        base = _ncbi_identity_base(record)
+        occurrences[base] += 1
+        specimens.append(_specimen(record, region_label, f"ncbi::{base}::occurrence-{occurrences[base]}"))
+    return specimens
+
+
 def fetch_ncbi(query: str, max_samples: int = 20, region_label: str | None = None) -> list[dict]:
     normalized_query = " ".join(query.split())
     if not normalized_query:
@@ -85,4 +101,4 @@ def fetch_ncbi(query: str, max_samples: int = 20, region_label: str | None = Non
         records = list(SeqIO.parse(handle, "fasta"))
     if len(records) > MAX_FASTA_RECORDS:
         records = records[:MAX_FASTA_RECORDS]
-    return [_specimen(record, region_label, f"ncbi::record-{index}") for index, record in enumerate(records, start=1)]
+    return _ncbi_specimens(records, region_label)

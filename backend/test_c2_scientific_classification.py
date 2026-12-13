@@ -1,17 +1,19 @@
 from __future__ import annotations
 
-import io
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from Bio.Seq import Seq
+from Bio.SeqRecord import SeqRecord
 from openpyxl import load_workbook
 
 from backend import main
 from backend.analytics import summarize
-from backend.ingestion import parse_fasta_detailed
+from backend.ingestion import _ncbi_specimens, parse_fasta_detailed
 from backend.reference_manager import _offline_reference, _validate_record
 from backend.variant_caller import _record
+from backend.variant_caller import call_variants
 from backend.exporter import csv_report, excel_report
 
 
@@ -39,9 +41,9 @@ class C2ScientificClassificationTests(unittest.TestCase):
 
     def test_frequency_denominators_separate_observed_and_uncertain_calls(self):
         specimens = [
-            {"record_id": "r1", "specimen_id": "a", "sequence": "A" * 20},
-            {"record_id": "r2", "specimen_id": "b", "sequence": "A" * 20},
-            {"record_id": "r3", "specimen_id": "c", "sequence": "A" * 9},
+            {"record_id": "r1", "specimen_id": "a", "sequence": "A" * 20, "_coverage": set(range(1, 21))},
+            {"record_id": "r2", "specimen_id": "b", "sequence": "A" * 20, "_coverage": set(range(1, 21))},
+            {"record_id": "r3", "specimen_id": "c", "sequence": "A" * 9, "_coverage": set(range(1, 10))},
         ]
         calls = [
             {"record_id": "r1", "base_change": "10A>G", "position": 10, "classification": "Observed"},
@@ -56,6 +58,8 @@ class C2ScientificClassificationTests(unittest.TestCase):
         self.assertEqual(rows["10A>G"]["confirmed_count"], 1)
         self.assertEqual(rows["10A>G"]["uncertain_count"], 1)
         self.assertEqual(rows["10A>G"]["confirmed_frequency_pct"], 50.0)
+        self.assertEqual(rows["10A>G"]["frequency_pct"], 50.0)
+        self.assertEqual(rows["10A>G"]["observation_frequency_pct"], 100.0)
         self.assertEqual(summary["classification_counts"], {"Observed": 1, "Uncertain": 1, "Missing": 1, "Unresolved": 1, "Rejected": 1})
         self.assertEqual(summary["rejected_record_count"], 1)
 
@@ -90,6 +94,43 @@ class C2ScientificClassificationTests(unittest.TestCase):
         self.assertEqual(len(specimens), 1)
         self.assertEqual(errors[0]["classification"], "Rejected")
         self.assertEqual(errors[0]["specimen_id"], "bad")
+
+    def test_real_alignment_pipeline_classifies_observed_uncertain_missing_unresolved_and_partial(self):
+        reference = "ACGTACGT"
+        cases = {
+            "observed": "ACGTTCGT",
+            "uncertain": "ACGTNCGT",
+            "deletion": "ACGTACG",
+            "insertion": "ACGTGACGT",
+            "partial": "ACGT",
+        }
+        results = {}
+        specimens = []
+        for name, sequence in cases.items():
+            specimen = {"record_id": name, "specimen_id": name, "source_identifier": name, "region": "NW", "sequence": sequence}
+            results[name] = call_variants(specimen, reference)
+            specimens.append(specimen)
+        self.assertEqual(results["observed"][0]["classification"], "Observed")
+        self.assertEqual(results["uncertain"][0]["classification"], "Uncertain")
+        self.assertTrue(any(call["classification"] == "Missing" for call in results["deletion"]))
+        self.assertTrue(any(call["classification"] == "Unresolved" for call in results["insertion"]))
+        self.assertTrue(any(call["classification"] == "Missing" for call in results["partial"]))
+        calls = [call for group in results.values() for call in group]
+        summary = summarize(specimens, calls)
+        missing_row = next(row for row in summary["frequencies"] if row["classification"] == "Missing")
+        self.assertLess(missing_row["callable_count"], len(specimens))
+
+    def test_ncbi_identity_is_accession_based_and_order_independent(self):
+        records = [
+            SeqRecord(Seq("ACGT"), id="gi|1|ref|NC_1.1|", description="NC_1.1 record"),
+            SeqRecord(Seq("TGCA"), id="gi|2|ref|NC_2.1|", description="NC_2.1 record"),
+        ]
+        records[0].annotations["accessions"] = ["NC_1.1"]
+        records[1].annotations["accessions"] = ["NC_2.1"]
+        first = {item["source_identifier"]: item["record_id"] for item in _ncbi_specimens(records)}
+        second = {item["source_identifier"]: item["record_id"] for item in _ncbi_specimens(list(reversed(records)))}
+        self.assertEqual(first, second)
+        self.assertEqual(first["NC_1.1 record"], "ncbi::NC_1.1::occurrence-1")
 
 
 if __name__ == "__main__":

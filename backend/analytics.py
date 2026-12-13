@@ -6,7 +6,7 @@ CLASSIFICATIONS = ("Observed", "Uncertain", "Missing", "Unresolved", "Rejected")
 
 
 def _callable_count(specimens: list[dict], position: int) -> int:
-    return sum(len(specimen.get("sequence", "")) >= position for specimen in specimens)
+    return sum(position in specimen.get("_coverage", set()) for specimen in specimens)
 
 
 def summarize(specimens: list[dict], variants: list[dict], rejected_count: int = 0) -> dict:
@@ -36,7 +36,7 @@ def summarize(specimens: list[dict], variants: list[dict], rejected_count: int =
             "callable_count": callable_count,
             "total": eligible,
             "denominator": "callable samples at coordinate",
-            "frequency_pct": observation_frequency,
+            "frequency_pct": confirmed_frequency,
             "confirmed_frequency_pct": confirmed_frequency,
             "observation_frequency_pct": observation_frequency,
             "classification": "Observed" if confirmed_count else next((name for name in CLASSIFICATIONS if counts[name]), "Unresolved"),
@@ -74,11 +74,9 @@ def clustering(specimens: list[dict], variants: list[dict]) -> dict:
         unassigned -= group
         groups.append(sorted(group))
     assignments = {record_id: f"Cluster {index + 1}" for index, group in enumerate(groups) for record_id in group}
-    labels = {specimen["record_id"]: specimen["specimen_id"] for specimen in specimens}
     return {
         "distance_matrix": matrix,
         "cluster_assignments": assignments,
-        "cluster_display_assignments": {labels[record_id]: assignments[record_id] for record_id in ids},
         "tree": "(" + ",".join(f"{record_id}:0" for record_id in ids) + ");",
-        "clusters": [{"name": f"Cluster {index + 1}", "record_ids": group, "specimen_ids": [labels[record_id] for record_id in group]} for index, group in enumerate(groups)],
+        "clusters": [{"name": f"Cluster {index + 1}", "record_ids": group, "specimens": [{"record_id": record_id, "specimen_id": next(specimen["specimen_id"] for specimen in specimens if specimen["record_id"] == record_id)} for record_id in group], "specimen_ids": [next(specimen["specimen_id"] for specimen in specimens if specimen["record_id"] == record_id) for record_id in group]} for index, group in enumerate(groups)],
     }

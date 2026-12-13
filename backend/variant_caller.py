@@ -18,7 +18,7 @@ def _qv(base: str, exact: bool) -> int:
     return 40 if exact else 30
 
 
-def call_variants(specimen: dict, reference: str) -> list[dict]:
+def _aligned_columns(specimen: dict, reference: str) -> list[tuple[str, str, int]]:
     aligner = PairwiseAligner()
     aligner.mode = "global"
     aligner.match_score = 2
@@ -26,8 +26,6 @@ def call_variants(specimen: dict, reference: str) -> list[dict]:
     aligner.open_gap_score = -8
     aligner.extend_gap_score = -1
     alignment = aligner.align(reference, specimen["sequence"])[0]
-    ref_aligned, query_aligned = str(alignment).splitlines()[-2:]
-    # PairwiseAligner string output has spaces/labels in some versions; use aligned blocks instead.
     blocks_ref, blocks_query = alignment.aligned
     columns: list[tuple[str, str, int]] = []
     ref_cursor = 0
@@ -44,6 +42,17 @@ def call_variants(specimen: dict, reference: str) -> list[dict]:
         columns.append((reference[ref_cursor], "-", ref_cursor + 1)); ref_cursor += 1
     while q_cursor < len(specimen["sequence"]):
         columns.append(("-", specimen["sequence"][q_cursor], ref_cursor + 1)); q_cursor += 1
+    return columns
+
+
+def alignment_coverage(specimen: dict, reference: str) -> set[int]:
+    """Return reference coordinates with a non-gap query base in the actual alignment."""
+    return {position for ref_base, query_base, position in _aligned_columns(specimen, reference) if ref_base != "-" and query_base != "-"}
+
+
+def call_variants(specimen: dict, reference: str) -> list[dict]:
+    columns = _aligned_columns(specimen, reference)
+    specimen["_coverage"] = alignment_coverage(specimen, reference)
 
     calls = []
     i = 0

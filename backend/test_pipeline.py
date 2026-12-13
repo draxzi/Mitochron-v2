@@ -37,7 +37,9 @@ def main():
         assert result["aggregate_metrics"] == result["summary"]
         assert len(result["specimen_variants"]) == 5 and result["error_logs"] == []
         freq = {x["base_change"]: x["frequency_pct"] for x in result["summary"]["frequencies"]}
-        assert freq["310T>C"] == 80.0 and freq["16223C>T"] == 60.0 and freq["16519T>C"] == 60.0 and freq["415A>W"] == 20.0
+        assert freq["310T>C"] == 80.0 and freq["16223C>T"] == 60.0 and freq["16519T>C"] == 60.0 and freq["415A>W"] == 0.0
+        observation_freq = {x["base_change"]: x["observation_frequency_pct"] for x in result["summary"]["frequencies"]}
+        assert observation_freq["415A>W"] == 20.0
         assert any(v["is_anomaly"] for v in result["variants"] if v["base_change"] == "415A>W")
         sid, token = result["session_id"], result["access_token"]
         assert client.get(f"/api/export/{sid}/excel").status_code == 403

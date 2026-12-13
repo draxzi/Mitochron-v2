@@ -38,26 +38,29 @@ Each frequency row reports:
 - `uncertain_count`, `missing_count`, and `unresolved_count`: non-confirmed observations reported separately.
 - `denominator`: `callable samples at coordinate`.
 - `confirmed_frequency_pct`: confirmed observed count divided by callable count.
+- `frequency_pct`: the primary confirmed frequency, equal to `confirmed_frequency_pct`.
+- `observation_frequency_pct`: reported-observation count divided by callable count, retained as a separate uncertainty-aware metric.
 
-Rejected records are excluded from `eligible_count`. Uncertain, missing, and unresolved observations do not contribute to `confirmed_count` or `confirmed_frequency_pct`. The existing `count`, `total`, and `frequency_pct` fields remain available for compatibility as reported-observation fields; the new confirmed fields make the scientific interpretation explicit.
+Rejected records are excluded from `eligible_count`. Uncertain, missing, and unresolved observations do not contribute to `confirmed_count`, `frequency_pct`, or `confirmed_frequency_pct`. The existing `count` and `total` fields remain available for compatibility. Frontend charts, hotspot detection, tables, and PDF exports now consume the primary confirmed `frequency_pct`.
 
 ## Output changes
 
-Analysis results now contain `record_id`, `source_identifier`, and `classification` fields. Summary output contains classification counts and denominator fields. Excel exports retain existing sheets and add `Classification_QC`; variant and cluster sheets include identity and classification data. CSV metadata includes classification counts, and its variant table includes classification and record identity fields.
+Analysis results now contain `record_id`, `source_identifier`, and `classification` fields. Summary output contains classification counts and denominator fields. Excel exports retain existing sheets and add `Classification_QC`; variant and cluster sheets include identity and classification data. CSV metadata includes classification counts, and its variant table includes classification and record identity fields. Cluster outputs use record-ID assignments and duplicate-safe record objects without a specimen-ID keyed map.
 
 The frontend received only a minimal display update. Frequency rows show confirmed and callable counts plus uncertainty. Variant rows show the classification field. Existing routes, session authorization, and layout remain intact.
 
 ## Files changed
 
-- `backend/ingestion.py`: stable IDs, source identifiers, and rejected-input classification.
-- `backend/variant_caller.py`: explicit call classification and record identity propagation.
+- `backend/ingestion.py`: stable IDs, full source identifiers, accession-based NCBI identity, and rejected-input classification.
+- `backend/variant_caller.py`: explicit call classification and alignment-derived coverage.
 - `backend/analytics.py`: observed-only confirmed counts, callable denominators, QC counts, and record-ID clustering joins.
-- `backend/main.py`: record-ID normalization and classification-aware summaries.
+- `backend/main.py`: record-ID normalization, coverage propagation, and classification-aware summaries.
 - `backend/exporter.py`: identity, classification, denominator, and QC export fields.
 - `frontend/src/DashboardOverview.jsx`: minimal classification and denominator display.
 - `README.md`: scientific classification and frequency documentation.
 - `backend/README.md`: C2 output and test documentation.
-- `backend/test_c2_scientific_classification.py`: focused deterministic C2 tests.
+- `backend/test_pipeline.py`: updated confirmed-frequency regression contract.
+- `backend/test_c2_scientific_classification.py`: focused deterministic and real-alignment C2 tests.
 - `MITOCHRON_C2_IMPLEMENTATION_REPORT.md`: this report.
 
 ## Tests and actual results
@@ -66,7 +69,7 @@ Focused C2 tests passed:
 
 ```text
 python3 -m unittest backend.test_c2_scientific_classification -v
-Ran 5 tests in 0.057s
+Ran 7 tests in 5.673s
 OK
 ```
 
@@ -103,9 +106,9 @@ The existing frontend warning remains: the main minified chunk is approximately 
 
 ## Scientific assumptions and limitations
 
-The current global alignment does not infer read-level coverage or laboratory quality. C2 therefore uses sequence-length coverage and alignment gaps as the available missingness signal. Deletion calls are marked `Missing`, and insertion calls are marked `Unresolved`; neither is converted into a confirmed allele.
+The current global alignment does not infer read-level coverage or laboratory quality. C2 uses actual aligned reference/query columns as the available sequence-level coverage signal. Deletion calls are marked `Missing`, and insertion calls are marked `Unresolved`; neither is converted into a confirmed allele. NCBI records use accession-based IDs with occurrence suffixes for duplicate accessions.
 
-The legacy observation fields remain for compatibility. Consumers requiring confirmed scientific frequencies should use `confirmed_count`, `confirmed_frequency_pct`, and the explicit denominator fields.
+The legacy `count` and `total` fields remain for compatibility. Confirmed consumers should use `frequency_pct`, `confirmed_count`, `confirmed_frequency_pct`, and the explicit denominator fields. Observation-only reporting uses `observation_frequency_pct`.
 
 No pathogenicity, clinical, identity, ancestry, or haplogroup conclusions were added.
 

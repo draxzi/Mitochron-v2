@@ -18,7 +18,7 @@ from .exporter import csv_report, excel_report
 from .ingestion import fetch_ncbi, parse_fasta_detailed
 from .reference_manager import REFERENCE_ID, ReferenceArtifact, load_reference_or_none
 from .security import SlidingWindowLimiter, cleanup_sessions, create_session, require_session, sanitized_filename, validate_fasta_bytes
-from .variant_caller import call_variants
+from .variant_caller import alignment_coverage, call_variants
 
 load_dotenv()
 DATA_DIR = Path(os.getenv("REFERENCE_DIR", str(Path(__file__).parent / "data")))
@@ -132,6 +132,8 @@ def _run(specimens: list[dict], error_logs: list[dict] | None = None) -> dict:
         for index, specimen in enumerate(specimens, start=1)
     ]
     reference = _analysis_reference()
+    for specimen in specimens:
+        specimen["_coverage"] = alignment_coverage(specimen, str(reference.seq))
     variants, variant_errors = _parallel_variants(specimens, str(reference.seq))
     all_errors = [*(error_logs or []), *variant_errors]
     variant_groups = {specimen["record_id"]: [] for specimen in specimens}
