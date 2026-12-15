@@ -76,7 +76,12 @@ class C2ScientificClassificationTests(unittest.TestCase):
                 _record(specimens[0], "310A>T", 310, 1, "Sub", 40, "Observed"),
                 _record(specimens[1], "310A>R", 310, 1, "Sub", 3, "Uncertain"),
             ]
-            with patch.object(main, "_parallel_variants", return_value=(calls, [])), patch.object(main, "summarize", wraps=main.summarize) as summarize_mock:
+            def mocked_parallel(records, reference, deadline=None):
+                for record in records:
+                    record["_coverage"] = set(range(1, len(reference) + 1))
+                return calls, []
+
+            with patch.object(main, "_parallel_variants", side_effect=mocked_parallel), patch.object(main, "summarize", wraps=main.summarize) as summarize_mock:
                 result = main._run(specimens)
             self.assertEqual([item["record_id"] for item in result["specimens"]], ["upload::record-1", "upload::record-2"])
             self.assertNotIn("_coverage", result["specimens"][0])
@@ -160,6 +165,13 @@ class C2ScientificClassificationTests(unittest.TestCase):
         self.assertEqual(len(set(ids)), 2)
         self.assertEqual(set(ids), set(reversed_ids))
         self.assertTrue(all("::occurrence-" in record_id for record_id in ids))
+
+    def test_worker_returns_variants_and_alignment_coverage_together(self):
+        specimen = {"record_id": "worker-1", "specimen_id": "worker-1", "source_identifier": "worker-1", "region": "NW", "sequence": "ACGTTCGT"}
+        variants, coverage = main._call_variants_job(specimen, "ACGTACGT")
+        self.assertEqual(coverage, specimen["_coverage"])
+        self.assertEqual(variants[0]["classification"], "Observed")
+        self.assertEqual(coverage, set(range(1, 9)))
 
 
 if __name__ == "__main__":

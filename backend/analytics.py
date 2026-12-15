@@ -6,21 +6,27 @@ CLASSIFICATIONS = ("Observed", "Uncertain", "Missing", "Unresolved", "Rejected")
 
 
 def _callable_count(specimens: list[dict], position: int) -> int:
-    return sum(position in specimen.get("_coverage", set()) for specimen in specimens)
+    return sum(position in coverage for specimen in specimens if (coverage := specimen.get("_coverage")))
 
 
 def summarize(specimens: list[dict], variants: list[dict], rejected_count: int = 0) -> dict:
     eligible = len(specimens)
-    by_change: dict[str, list[dict]] = {}
+    by_change: dict[str, dict] = {}
     for variant in variants:
-        by_change.setdefault(variant["base_change"], []).append(variant)
+        change = variant["base_change"]
+        aggregate = by_change.get(change)
+        if aggregate is None:
+            aggregate = {"position": int(variant["position"]), "count": 0, "counts": Counter()}
+            by_change[change] = aggregate
+        aggregate["count"] += 1
+        aggregate["counts"][variant.get("classification", "Observed")] += 1
 
     frequencies = []
-    for change, calls in by_change.items():
-        position = int(calls[0]["position"])
-        counts = Counter(call.get("classification", "Observed") for call in calls)
+    for change, aggregate in by_change.items():
+        position = aggregate["position"]
+        counts = aggregate["counts"]
         callable_count = _callable_count(specimens, position)
-        observation_count = len(calls)
+        observation_count = aggregate["count"]
         confirmed_count = counts["Observed"]
         observation_frequency = round(observation_count / callable_count * 100, 2) if callable_count else 0.0
         confirmed_frequency = round(confirmed_count / callable_count * 100, 2) if callable_count else 0.0
@@ -64,6 +70,7 @@ def summarize(specimens: list[dict], variants: list[dict], rejected_count: int =
 
 def clustering(specimens: list[dict], variants: list[dict]) -> dict:
     ids = [s["record_id"] for s in specimens]
+    specimen_by_id = {specimen["record_id"]: specimen for specimen in specimens}
     mutation_sets = {record_id: {v["base_change"] for v in variants if v.get("record_id") == record_id and v.get("classification") == "Observed"} for record_id in ids}
     matrix = {a: {b: len(mutation_sets[a] ^ mutation_sets[b]) for b in ids} for a in ids}
     unassigned = set(ids)
@@ -78,5 +85,5 @@ def clustering(specimens: list[dict], variants: list[dict]) -> dict:
         "distance_matrix": matrix,
         "cluster_assignments": assignments,
         "tree": "(" + ",".join(f"{record_id}:0" for record_id in ids) + ");",
-        "clusters": [{"name": f"Cluster {index + 1}", "record_ids": group, "specimens": [{"record_id": record_id, "specimen_id": next(specimen["specimen_id"] for specimen in specimens if specimen["record_id"] == record_id)} for record_id in group], "specimen_ids": [next(specimen["specimen_id"] for specimen in specimens if specimen["record_id"] == record_id) for record_id in group]} for index, group in enumerate(groups)],
+        "clusters": [{"name": f"Cluster {index + 1}", "record_ids": group, "specimens": [{"record_id": record_id, "specimen_id": specimen_by_id[record_id]["specimen_id"]} for record_id in group], "specimen_ids": [specimen_by_id[record_id]["specimen_id"] for record_id in group]} for index, group in enumerate(groups)],
     }

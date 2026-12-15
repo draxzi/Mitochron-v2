@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import asynccontextmanager
+import threading
+import time
+from concurrent.futures import ProcessPoolExecutor, TimeoutError as FutureTimeoutError, as_completed
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -17,8 +20,8 @@ from .analytics import clustering, summarize
 from .exporter import csv_report, excel_report
 from .ingestion import fetch_ncbi, parse_fasta_detailed
 from .reference_manager import REFERENCE_ID, ReferenceArtifact, load_reference_or_none
-from .security import SlidingWindowLimiter, cleanup_sessions, create_session, require_session, sanitized_filename, validate_fasta_bytes
-from .variant_caller import alignment_coverage, call_variants
+from .security import SlidingWindowLimiter, cleanup_sessions, create_session, sanitized_filename, use_session, validate_fasta_bytes
+from .variant_caller import call_variants
 
 load_dotenv()
 DATA_DIR = Path(os.getenv("REFERENCE_DIR", str(Path(__file__).parent / "data")))
@@ -28,6 +31,19 @@ REFERENCE_ERROR: str | None = None
 LIMITER = SlidingWindowLimiter()
 production = os.getenv("ENV", "development").lower() == "production"
 OFFLINE_TEST_MODE = (not production) and os.getenv("MITOCHRON_OFFLINE_TEST_MODE", "0").lower() in {"1", "true", "yes"}
+try:
+    BATCH_DEADLINE_SECONDS = min(110.0, max(0.1, float(os.getenv("ANALYSIS_BATCH_DEADLINE_SECONDS", "105"))))
+except ValueError:
+    BATCH_DEADLINE_SECONDS = 105.0
+ANALYSIS_ADMISSION = threading.BoundedSemaphore(1)
+
+
+class AnalysisExecutionTimeout(RuntimeError):
+    """The batch exceeded its execution deadline and has no complete result."""
+
+
+class AnalysisExecutionError(RuntimeError):
+    """The process pool failed before a complete batch result was available."""
 
 
 def _origins() -> list[str]:
@@ -90,8 +106,32 @@ def _public_session(session: dict) -> dict:
     return {key: value for key, value in session.items() if key != "created_at_epoch"}
 
 
-def _call_variants_job(specimen: dict, reference: str) -> list[dict]:
-    return call_variants(specimen, reference)
+def _call_variants_job(specimen: dict, reference: str) -> tuple[list[dict], set[int]]:
+    variants = call_variants(specimen, reference)
+    return variants, specimen["_coverage"]
+
+
+@contextmanager
+def _analysis_slot():
+    if not ANALYSIS_ADMISSION.acquire(blocking=False):
+        raise HTTPException(503, "Analysis capacity is busy; retry after the active batch completes")
+    try:
+        yield
+    finally:
+        ANALYSIS_ADMISSION.release()
+
+
+async def _close_upload(upload: UploadFile, closed_upload_ids: set[int]) -> None:
+    upload_id = id(upload)
+    if upload_id in closed_upload_ids:
+        return
+    closed_upload_ids.add(upload_id)
+    try:
+        await upload.close()
+    except Exception:
+        # Preserve the original upload or cancellation error. Framework cleanup
+        # remains a secondary safety net if an upload object cannot be closed.
+        pass
 
 
 def _analysis_reference() -> ReferenceArtifact:
@@ -102,22 +142,55 @@ def _analysis_reference() -> ReferenceArtifact:
     return REFERENCE
 
 
-def _parallel_variants(specimens: list[dict], reference: str) -> tuple[list[dict], list[dict]]:
+def _parallel_variants(specimens: list[dict], reference: str, deadline: float | None = None) -> tuple[list[dict], list[dict]]:
     variants_by_record: dict[str, list[dict]] = {specimen["record_id"]: [] for specimen in specimens}
     errors: list[dict] = []
     if not specimens:
         return [], errors
     configured_workers = int(os.getenv("ANALYSIS_WORKERS", "4"))
     workers = min(len(specimens), max(1, configured_workers), max(1, os.cpu_count() or 1))
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_call_variants_job, specimen, reference): specimen for specimen in specimens}
-        for future in as_completed(futures):
+    try:
+        pool = ProcessPoolExecutor(max_workers=workers)
+    except Exception as exc:
+        raise AnalysisExecutionError(f"Unable to start variant worker pool: {exc}") from exc
+    futures = {}
+    terminate_workers = False
+    try:
+        for specimen in specimens:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise AnalysisExecutionTimeout("Analysis batch deadline expired before all records were submitted")
+            futures[pool.submit(_call_variants_job, specimen, reference)] = specimen
+        timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+        completed = as_completed(futures, timeout=timeout)
+        for future in completed:
             specimen = futures[future]
             record_id = specimen["record_id"]
             try:
-                variants_by_record[record_id] = future.result()
+                variants_by_record[record_id], specimen["_coverage"] = future.result()
+            except BrokenProcessPool as exc:
+                raise AnalysisExecutionError(f"Variant worker pool failed: {exc}") from exc
             except Exception as exc:
-                errors.append({"source": "variant_caller", "record_index": None, "record_id": record_id, "specimen_id": specimen["specimen_id"], "classification": "Rejected", "error": f"Variant analysis failed: {exc}"})
+                errors.append({"source": "variant_caller", "record_index": None, "record_id": record_id, "specimen_id": specimen["specimen_id"], "classification": "ExecutionError", "error_type": "worker_exception", "error": f"Variant analysis failed: {exc}"})
+    except FutureTimeoutError as exc:
+        terminate_workers = True
+        raise AnalysisExecutionTimeout("Analysis batch exceeded its execution deadline") from exc
+    except BrokenProcessPool as exc:
+        terminate_workers = True
+        raise AnalysisExecutionError(f"Variant worker pool failed: {exc}") from exc
+    except (AnalysisExecutionTimeout, AnalysisExecutionError):
+        terminate_workers = True
+        raise
+    finally:
+        for future in futures:
+            if not future.done():
+                future.cancel()
+        if terminate_workers:
+            # ProcessPoolExecutor has no public terminate method. This private
+            # process handle is used for best-effort cleanup on this timeout path.
+            for process in getattr(pool, "_processes", {}).values():
+                if process.is_alive():
+                    process.terminate()
+        pool.shutdown(wait=not terminate_workers, cancel_futures=True)
     flattened = [variant for specimen in specimens for variant in variants_by_record[specimen["record_id"]]]
     return flattened, errors
 
@@ -132,15 +205,17 @@ def _run(specimens: list[dict], error_logs: list[dict] | None = None) -> dict:
         for index, specimen in enumerate(specimens, start=1)
     ]
     reference = _analysis_reference()
+    reference_sequence = str(reference.seq)
+    deadline = time.monotonic() + BATCH_DEADLINE_SECONDS
+    variants, variant_errors = _parallel_variants(specimens, reference_sequence, deadline)
     for specimen in specimens:
-        specimen["_coverage"] = alignment_coverage(specimen, str(reference.seq))
-    variants, variant_errors = _parallel_variants(specimens, str(reference.seq))
+        specimen.pop("sequence", None)
     all_errors = [*(error_logs or []), *variant_errors]
     variant_groups = {specimen["record_id"]: [] for specimen in specimens}
     for variant in variants:
         variant_groups.setdefault(variant["record_id"], []).append(variant)
     public_specimens = [
-        {key: value for key, value in specimen.items() if key not in {"sequence", "_coverage"}}
+        {key: value for key, value in specimen.items() if key != "_coverage"}
         for specimen in specimens
     ]
     result = {
@@ -187,10 +262,15 @@ def health():
 @app.post("/api/analyze/ncbi")
 def analyze_ncbi(request: NcbiRequest):
     try:
-        specimens = fetch_ncbi(request.query, request.max_samples, request.region_label)
-        if not specimens:
-            raise HTTPException(404, "No NCBI records matched the query")
-        return _run(specimens)
+        with _analysis_slot():
+            specimens = fetch_ncbi(request.query, request.max_samples, request.region_label)
+            if not specimens:
+                raise HTTPException(404, "No NCBI records matched the query")
+            return _run(specimens)
+    except AnalysisExecutionTimeout as exc:
+        raise HTTPException(504, str(exc)) from exc
+    except AnalysisExecutionError as exc:
+        raise HTTPException(503, str(exc)) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -201,33 +281,48 @@ def analyze_ncbi(request: NcbiRequest):
 async def analyze_upload(files: Annotated[list[UploadFile], File(...)], region_label: Annotated[str, Form()] = "Unknown"):
     specimens = []
     error_logs: list[dict] = []
-    if len(region_label) > 32:
-        raise HTTPException(422, "region_label is too long")
+    closed_upload_ids: set[int] = set()
     try:
-        for upload in files:
-            sanitized_filename(upload.filename)
-            content = await upload.read(5 * 1024 * 1024 + 1)
-            validate_fasta_bytes(content, validate_sequences=False)
-            remaining = 100 - len(specimens)
-            if remaining <= 0:
-                raise HTTPException(400, "A maximum of 100 FASTA records is allowed per request")
-            parsed, parse_errors = parse_fasta_detailed(content, region_label if region_label != "Unknown" else None, upload.filename or "upload")
-            error_logs.extend(parse_errors)
-            specimens.extend(parsed[:remaining])
-            if len(parsed) > remaining:
-                raise HTTPException(400, "A maximum of 100 FASTA records is allowed per request")
-        if not specimens:
-            detail = {"message": "No valid FASTA records were found", "errors": error_logs}
-            raise HTTPException(400, detail)
-        return _run(specimens, error_logs)
+        with _analysis_slot():
+            if len(region_label) > 32:
+                raise HTTPException(422, "region_label is too long")
+            for upload in files:
+                content: bytes | None = None
+                try:
+                    sanitized_filename(upload.filename)
+                    content = await upload.read(5 * 1024 * 1024 + 1)
+                    validate_fasta_bytes(content, validate_sequences=False)
+                    remaining = 100 - len(specimens)
+                    if remaining <= 0:
+                        raise HTTPException(400, "A maximum of 100 FASTA records is allowed per request")
+                    parsed, parse_errors = parse_fasta_detailed(content, region_label if region_label != "Unknown" else None, upload.filename or "upload")
+                    error_logs.extend(parse_errors)
+                    specimens.extend(parsed[:remaining])
+                    if len(parsed) > remaining:
+                        raise HTTPException(400, "A maximum of 100 FASTA records is allowed per request")
+                finally:
+                    content = None
+                    await _close_upload(upload, closed_upload_ids)
+            if not specimens:
+                detail = {"message": "No valid FASTA records were found", "errors": error_logs}
+                raise HTTPException(400, detail)
+            return _run(specimens, error_logs)
+    except AnalysisExecutionTimeout as exc:
+        raise HTTPException(504, str(exc)) from exc
+    except AnalysisExecutionError as exc:
+        raise HTTPException(503, str(exc)) from exc
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(400, f"Upload parsing failed: {exc}")
+    finally:
+        for upload in files:
+            await _close_upload(upload, closed_upload_ids)
 
 
-def get_session(session_id: str, x_session_token: str | None = Header(default=None, alias="X-Session-Token")) -> dict:
-    return require_session(session_id, SESSIONS, x_session_token)
+def get_session(session_id: str, x_session_token: str | None = Header(default=None, alias="X-Session-Token")):
+    with use_session(session_id, SESSIONS, x_session_token) as session:
+        yield session
 
 
 @app.get("/api/export/{session_id}/excel")
@@ -242,9 +337,15 @@ def export_csv(session_id: str, session: dict = Depends(get_session)):
 
 @app.post("/api/chat")
 def chat(request: ChatRequest, x_session_token: str | None = Header(default=None, alias="X-Session-Token")):
-    session = require_session(request.session_id, SESSIONS, x_session_token) if request.session_id else None
     try:
-        return {"session_id": request.session_id, "response": ask_groq(request.message, _ai_context(session))}
+        if request.session_id:
+            with use_session(request.session_id, SESSIONS, x_session_token) as session:
+                response = ask_groq(request.message, _ai_context(session))
+        else:
+            response = ask_groq(request.message, _ai_context(None))
+        return {"session_id": request.session_id, "response": response}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(502, f"Groq request failed: {exc}")
 

@@ -50,10 +50,7 @@ def alignment_coverage(specimen: dict, reference: str) -> set[int]:
     return {position for ref_base, query_base, position in _aligned_columns(specimen, reference) if ref_base != "-" and query_base != "-"}
 
 
-def call_variants(specimen: dict, reference: str) -> list[dict]:
-    columns = _aligned_columns(specimen, reference)
-    specimen["_coverage"] = alignment_coverage(specimen, reference)
-
+def _calls_from_columns(specimen: dict, columns: list[tuple[str, str, int]]) -> list[dict]:
     calls = []
     i = 0
     while i < len(columns):
@@ -82,6 +79,12 @@ def call_variants(specimen: dict, reference: str) -> list[dict]:
         calls.append(_record(specimen, f"{pos}del{''.join(deleted)}", pos, len(deleted), "Del", 35, "Missing"))
         i = j
     return calls
+
+
+def call_variants(specimen: dict, reference: str) -> list[dict]:
+    columns = _aligned_columns(specimen, reference)
+    specimen["_coverage"] = {position for ref_base, query_base, position in columns if ref_base != "-" and query_base != "-"}
+    return _calls_from_columns(specimen, columns)
 
 
 def _record(specimen, change: str, position: int, length: int, kind: str, qv: int, classification: str) -> dict:

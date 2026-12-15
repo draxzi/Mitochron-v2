@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from fastapi import Depends, Header, HTTPException, Request
 
@@ -16,6 +18,8 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_FASTA_RECORDS = 100
 VALID_IUPAC = set("ATGCNWRYSKMBDHV-")
 SAFE_FILENAME = re.compile(r"^[A-Za-z0-9._-]+$")
+_SESSION_LOCK = threading.RLock()
+_ACTIVE_SESSION_USES: dict[tuple[int, str], int] = {}
 
 
 def now_utc() -> datetime:
@@ -27,26 +31,35 @@ def new_access_token() -> str:
 
 
 def cleanup_sessions(sessions: dict[str, dict[str, Any]]) -> None:
-    cutoff = time.time() - SESSION_TTL_SECONDS
-    expired = [sid for sid, item in sessions.items() if item.get("created_at_epoch", 0) < cutoff]
-    for sid in expired:
-        sessions.pop(sid, None)
-    while len(sessions) > MAX_SESSIONS:
-        oldest = min(sessions, key=lambda sid: sessions[sid].get("created_at_epoch", 0))
-        sessions.pop(oldest, None)
+    with _SESSION_LOCK:
+        cutoff = time.time() - SESSION_TTL_SECONDS
+        expired = [sid for sid, item in sessions.items() if item.get("created_at_epoch", 0) < cutoff and not _session_in_use(sessions, sid)]
+        for sid in expired:
+            sessions.pop(sid, None)
+        while len(sessions) > MAX_SESSIONS:
+            candidates = [sid for sid in sessions if not _session_in_use(sessions, sid)]
+            if not candidates:
+                break
+            oldest = min(candidates, key=lambda sid: sessions[sid].get("created_at_epoch", 0))
+            sessions.pop(oldest, None)
+
+
+def _session_in_use(sessions: dict[str, dict[str, Any]], session_id: str) -> bool:
+    return _ACTIVE_SESSION_USES.get((id(sessions), session_id), 0) > 0
 
 
 def create_session(result: dict[str, Any], sessions: dict[str, dict[str, Any]]) -> tuple[str, str]:
-    cleanup_sessions(sessions)
-    session_id = __import__("uuid").uuid4().hex
-    access_token = new_access_token()
-    result["session_id"] = session_id
-    result["access_token"] = access_token
-    result["created_at"] = now_utc().isoformat()
-    result["created_at_epoch"] = time.time()
-    sessions[session_id] = result
-    cleanup_sessions(sessions)
-    return session_id, access_token
+    with _SESSION_LOCK:
+        cleanup_sessions(sessions)
+        session_id = __import__("uuid").uuid4().hex
+        access_token = new_access_token()
+        result["session_id"] = session_id
+        result["access_token"] = access_token
+        result["created_at"] = now_utc().isoformat()
+        result["created_at_epoch"] = time.time()
+        sessions[session_id] = result
+        cleanup_sessions(sessions)
+        return session_id, access_token
 
 
 def require_session(
@@ -54,16 +67,40 @@ def require_session(
     sessions: dict[str, dict[str, Any]],
     x_session_token: str | None,
 ) -> dict[str, Any]:
-    cleanup_sessions(sessions)
+    with _SESSION_LOCK:
+        cleanup_sessions(sessions)
+        return _authorized_session(session_id, sessions, x_session_token)
+
+
+def _authorized_session(session_id: str, sessions: dict[str, dict[str, Any]], x_session_token: str | None) -> dict[str, Any]:
     session = sessions.get(session_id)
     if not session or not x_session_token or not secrets.compare_digest(str(session.get("access_token", "")), x_session_token):
         raise HTTPException(status_code=403, detail="Forbidden")
     return session
 
 
+@contextmanager
+def use_session(session_id: str, sessions: dict[str, dict[str, Any]], x_session_token: str | None) -> Iterator[dict[str, Any]]:
+    with _SESSION_LOCK:
+        cleanup_sessions(sessions)
+        session = _authorized_session(session_id, sessions, x_session_token)
+        key = (id(sessions), session_id)
+        _ACTIVE_SESSION_USES[key] = _ACTIVE_SESSION_USES.get(key, 0) + 1
+    try:
+        yield session
+    finally:
+        with _SESSION_LOCK:
+            active = _ACTIVE_SESSION_USES.get(key, 0)
+            if active <= 1:
+                _ACTIVE_SESSION_USES.pop(key, None)
+            else:
+                _ACTIVE_SESSION_USES[key] = active - 1
+
+
 def session_dependency(sessions: dict[str, dict[str, Any]]):
     def dependency(session_id: str, x_session_token: str | None = Header(default=None, alias="X-Session-Token")):
-        return require_session(session_id, sessions, x_session_token)
+        with use_session(session_id, sessions, x_session_token) as session:
+            yield session
     return dependency
 
 

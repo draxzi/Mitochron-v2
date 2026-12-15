@@ -38,19 +38,20 @@ def _specimen(record, region_label: str | None = None, record_id: str | None = N
 def parse_fasta_detailed(content: bytes, region_label: str | None = None, source_name: str = "upload") -> tuple[list[dict], list[dict]]:
     """Parse every FASTA record independently so one bad record does not discard a batch."""
     try:
-        handle = io.StringIO(content.decode("utf-8-sig"))
+        text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         return [], [{"source": source_name, "record_index": None, "specimen_id": None, "record_id": None, "classification": "Rejected", "error": f"FASTA is not valid UTF-8: {exc}"}]
 
     specimens: list[dict] = []
     errors: list[dict] = []
     try:
-        iterator = SeqIO.parse(handle, "fasta")
-        for record_index, record in enumerate(iterator, start=1):
-            try:
-                specimens.append(_specimen(record, region_label, f"{source_name}::record-{record_index}"))
-            except Exception as exc:
-                errors.append({"source": source_name, "record_index": record_index, "specimen_id": str(getattr(record, "id", "unknown")), "record_id": f"{source_name}::record-{record_index}", "classification": "Rejected", "error": str(exc)})
+        with io.StringIO(text) as handle:
+            iterator = SeqIO.parse(handle, "fasta")
+            for record_index, record in enumerate(iterator, start=1):
+                try:
+                    specimens.append(_specimen(record, region_label, f"{source_name}::record-{record_index}"))
+                except Exception as exc:
+                    errors.append({"source": source_name, "record_index": record_index, "specimen_id": str(getattr(record, "id", "unknown")), "record_id": f"{source_name}::record-{record_index}", "classification": "Rejected", "error": str(exc)})
     except Exception as exc:
         errors.append({"source": source_name, "record_index": None, "specimen_id": None, "record_id": None, "classification": "Rejected", "error": f"FASTA parser error: {exc}"})
 

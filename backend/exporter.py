@@ -1,14 +1,18 @@
 from __future__ import annotations
 from io import BytesIO, StringIO
 import json
+from collections import Counter
 import pandas as pd
 
 
 def excel_report(result: dict) -> BytesIO:
     output = BytesIO()
-    variants = pd.DataFrame(result.get("variants", []))
+    source_variants = result.get("variants", [])
+    variants = pd.DataFrame(source_variants)
     frequencies = pd.DataFrame(result.get("summary", {}).get("frequencies", []))
-    clusters = pd.DataFrame([{"record_id": s.get("record_id", s["specimen_id"]), "specimen_id": s["specimen_id"], "source_identifier": s.get("source_identifier", s["specimen_id"]), "region": s["region"], "mutation_count": sum(v.get("record_id") == s.get("record_id", s["specimen_id"]) for v in result.get("variants", [])), "cluster": result.get("clustering", {}).get("cluster_assignments", {}).get(s.get("record_id", s["specimen_id"]), "")} for s in result.get("specimens", [])])
+    mutation_counts = Counter(variant.get("record_id") for variant in source_variants)
+    cluster_assignments = result.get("clustering", {}).get("cluster_assignments", {})
+    clusters = pd.DataFrame([{"record_id": s.get("record_id", s["specimen_id"]), "specimen_id": s["specimen_id"], "source_identifier": s.get("source_identifier", s["specimen_id"]), "region": s["region"], "mutation_count": mutation_counts.get(s.get("record_id", s["specimen_id"]), 0), "cluster": cluster_assignments.get(s.get("record_id", s["specimen_id"]), "")} for s in result.get("specimens", [])])
     provenance = pd.DataFrame([result.get("reference_provenance", {})])
     classification = pd.DataFrame([result.get("summary", {}).get("classification_counts", {})])
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
